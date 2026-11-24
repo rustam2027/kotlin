@@ -137,6 +137,26 @@ class NativeSecondStageCompilationConfig(
     private val defaultGC get() = GC.CONCURRENT_MARK_AND_SWEEP
     val gc: GC
         get() = configuration.get(BinaryOptions.gc) ?: defaultGC
+    private val defaultGCStackMapScheme get() = GCStackMapScheme.SHADOW_STACK
+    val gcStackMapScheme: GCStackMapScheme = (configuration.get(BinaryOptions.gcStackMapScheme) ?: defaultGCStackMapScheme).also {
+        if (it == GCStackMapScheme.DELTA_MAIN) {
+            if (!target.supportsDeltaMainStackMaps()) {
+                configuration.reportCompilationErrorAndThrow(
+                        "delta-main GC stack maps are not supported on ${target.visibleName}. " +
+                                "Use the default shadow-stack scheme, or target a 64-bit Apple ARM64 platform (not watchos_arm64)")
+            }
+            if (gc != GC.CONCURRENT_MARK_AND_SWEEP) {
+                configuration.reportCompilationErrorAndThrow(
+                        "delta-main GC stack maps are not supported with ${gc.name} collector. " +
+                                "Use the default shadow-stack scheme, or CMS collector.")
+            }
+            if (!optimizationsEnabled) {
+                configuration.reportCompilationErrorAndThrow(
+                        "delta-main GC stack maps require optimizations. " +
+                                "Use the default shadow-stack scheme, or add the -opt compiler option.")
+            }
+        }
+    }
     val runtimeAssertsMode: RuntimeAssertsMode get() = configuration.get(BinaryOptions.runtimeAssertionsMode) ?: RuntimeAssertsMode.IGNORE
     val checkStateAtExternalCalls: Boolean get() = configuration.get(BinaryOptions.checkStateAtExternalCalls) ?: false
     private val defaultDisableMmap get() = target.family == Family.MINGW || !pagedAllocator
@@ -244,6 +264,9 @@ class NativeSecondStageCompilationConfig(
 
     val concurrentWeakSweep: Boolean
         get() = configuration.get(BinaryOptions.concurrentWeakSweep) ?: true
+
+    val gcStackMapLazy: Boolean
+        get() = configuration.get(BinaryOptions.gcStackMapLazy) ?: true
 
     val concurrentMarkMaxIterations: UInt
         get() = configuration.get(BinaryOptions.concurrentMarkMaxIterations) ?: 100U
@@ -523,6 +546,11 @@ class NativeSecondStageCompilationConfig(
             append("-ccall_mode${cCallMode.name}")
         if (latin1Strings != defaultLatin1Strings)
             append("-latin1_strings${if (latin1Strings) "ENABLE" else "DISABLE"}")
+        if (gcStackMapScheme != defaultGCStackMapScheme)
+            append("-gc_stack_map_scheme${gcStackMapScheme.name}")
+        // The lazy flag changes the code of a cache only for delta-main.
+        if (gcStackMapScheme == GCStackMapScheme.DELTA_MAIN && !gcStackMapLazy)
+            append("-gc_stack_map_lazyFALSE")
     }
 
     private val systemCacheFlavorString = buildString {
