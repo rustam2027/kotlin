@@ -31,12 +31,16 @@ fun opaque() {
     println("opaque")
 }
 
+// Check only this function: the linked C++ runtime can call EnterFrame.
 // CHECK-LABEL: define {{.*}} @"kfun:#holdAcrossCall(A){}kotlin.Int"
 // CHECK-SAME: gc "kotlin-native"
+// CHECK-NOT: @EnterFrame
 // CHECK: call token {{.*}} @llvm.experimental.gc.statepoint
 // CHECK-SAME: "gc-live"(ptr addrspace(1)
+// CHECK-NOT: @EnterFrame
 // CHECK: call {{.*}} ptr addrspace(1) @llvm.experimental.gc.relocate.p1(
 // CHECK-NOT: @EnterFrame
+// CHECK-LABEL: {{^}}}
 @NoInline
 @Retain
 fun holdAcrossCall(a: A): Int {
