@@ -241,6 +241,30 @@ TEST(DeltaMainDecoderTest, SeveralFunctions) {
     EXPECT_THAT(lookup(section, second, section.code(0x200 + 12)), testing::Optional(testing::ElementsAre(-16)));
 }
 
+TEST(DeltaMainDecoderTest, SeveralSections) {
+    FakeStackMapSection first;
+    test::FakeStackMapSectionImpl<1> second;
+    auto firstRecord = first.addRecord(0x100, 0x40, bytes({{0x78}, {32}, {0b1}, {0}, {1}, {8, 0}, {0}, {0}}));
+    auto secondRecord = second.addRecord(0x100, 0x40, bytes({{0x70}, {32}, {0b1}, {0}, {1}, {8, 0}, {0}, {0}}));
+    DeltaMainStackMap map(std::vector<Section>{
+            {reinterpret_cast<uint8_t*>(first.begin()), reinterpret_cast<uint8_t*>(first.end())},
+            {reinterpret_cast<uint8_t*>(second.begin()), reinterpret_cast<uint8_t*>(second.end())},
+    });
+    RootsInfo info;
+    FakeFrame firstFrame(firstRecord);
+    ASSERT_TRUE(map.tryGetRootsInfo(firstFrame.fp(), first.code(0x108), info));
+    ASSERT_EQ(info.totalCount(), 1u);
+    EXPECT_EQ(info.bases()[0].Offset, -8);
+    FakeFrame secondFrame(secondRecord);
+    ASSERT_TRUE(map.tryGetRootsInfo(secondFrame.fp(), second.code(0x108), info));
+    ASSERT_EQ(info.totalCount(), 1u);
+    EXPECT_EQ(info.bases()[0].Offset, -16);
+    FakeFrame outsideFrame(0);
+    EXPECT_FALSE(map.tryGetRootsInfo(outsideFrame.fp(), first.code(0x108), info));
+    FakeFrame boundaryFrame(first.end() - 4);
+    EXPECT_FALSE(map.tryGetRootsInfo(boundaryFrame.fp(), first.code(0x108), info));
+}
+
 class DeltaMainFrameValidationTest : public testing::Test {
 protected:
     DeltaMainFrameValidationTest() {

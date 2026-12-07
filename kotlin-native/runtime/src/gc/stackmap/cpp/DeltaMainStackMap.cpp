@@ -80,17 +80,24 @@ Record readRecord(uint8_t* record) {
 } // namespace
 
 DeltaMainStackMap::DeltaMainStackMap() noexcept {
-    std::tie(begin_, end_) = findSection();
+    auto [begin, end] = findSection();
     if (compiler::gcStackMapScheme() == compiler::GCStackMapScheme::kDeltaMain) {
-        RuntimeCheck(begin_ != nullptr && begin_ < end_, "Delta-main stack map section is not found or corrupted");
+        RuntimeCheck(begin != nullptr && begin < end, "Delta-main stack map section is not found or corrupted");
+        StackMapSectionRegistry::instance().ensureRegisteredWithDyld();
     }
 }
 
+DeltaMainStackMap::DeltaMainStackMap(std::vector<Section> sections) noexcept : explicitSections_(std::move(sections)) {}
+
 bool DeltaMainStackMap::tryGetRootsInfo(const uint64_t* fp, uintptr_t pc, RootsInfo& rootsInfo) const {
     auto address = static_cast<uintptr_t>(fp[-2]);
-    auto begin = reinterpret_cast<uintptr_t>(begin_);
-    auto end = reinterpret_cast<uintptr_t>(end_);
-    if (address < begin || address > end || end - address < kRecordHeaderSize) return false;
+    const auto& sections = explicitSections_.empty() ? StackMapSectionRegistry::instance().current() : explicitSections_;
+    auto itSection = std::find_if(sections.begin(), sections.end(), [address](const Section& section) {
+        auto begin = reinterpret_cast<uintptr_t>(section.begin);
+        auto end = reinterpret_cast<uintptr_t>(section.end);
+        return address >= begin && address <= end && end - address >= kRecordHeaderSize;
+    });
+    if (itSection == sections.end()) return false;
 
     ByteReader header(reinterpret_cast<uint8_t*>(address));
     uintptr_t functionStart = address + static_cast<uintptr_t>(header.nextInt(4));
