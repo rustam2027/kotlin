@@ -83,7 +83,15 @@ DeltaMainStackMap::DeltaMainStackMap() noexcept {
     auto [begin, end] = findSection();
     if (compiler::gcStackMapScheme() == compiler::GCStackMapScheme::kDeltaMain) {
         RuntimeCheck(begin != nullptr && begin < end, "Delta-main stack map section is not found or corrupted");
-        StackMapSectionRegistry::instance().ensureRegisteredWithDyld();
+        if (compiler::stackMapSectionRegistryEnabled()) {
+            // Collect the __LLVM_STACKMAPS sections of all loaded images, so roots held in
+            // the frames of foreign images (e.g. a dynamically cached stdlib) are found too.
+            StackMapSectionRegistry::instance().ensureRegisteredWithDyld();
+        } else {
+            // Legacy single-image mode: scan only the runtime image's own section.
+            // Roots held in the frames of other images are missed in this mode.
+            explicitSections_ = std::vector<Section>{{begin, end}};
+        }
     }
 }
 
