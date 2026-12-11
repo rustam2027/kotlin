@@ -150,14 +150,14 @@ class NativeSecondStageCompilationConfig(
                         "delta-main GC stack maps are not supported with ${gc.name} collector. " +
                                 "Use the default shadow-stack scheme, or CMS collector.")
             }
-            if (!optimizationsEnabled) {
-                configuration.reportCompilationErrorAndThrow(
-                        "delta-main GC stack maps require optimizations. " +
-                                "Use the default shadow-stack scheme, or add the -opt compiler option.")
-            }
         }
     }
     val runtimeAssertsMode: RuntimeAssertsMode get() = configuration.get(BinaryOptions.runtimeAssertionsMode) ?: RuntimeAssertsMode.IGNORE
+
+    private val defaultStackMapSectionRegistry get() = true
+
+    val stackMapSectionRegistry: Boolean
+        get() = configuration.get(BinaryOptions.stackMapSectionRegistry) ?: defaultStackMapSectionRegistry
     val checkStateAtExternalCalls: Boolean get() = configuration.get(BinaryOptions.checkStateAtExternalCalls) ?: false
     private val defaultDisableMmap get() = target.family == Family.MINGW || !pagedAllocator
     val disableMmap: Boolean by lazy {
@@ -545,6 +545,8 @@ class NativeSecondStageCompilationConfig(
             append("-latin1_strings${if (latin1Strings) "ENABLE" else "DISABLE"}")
         if (gcStackMapScheme != defaultGCStackMapScheme)
             append("-gc_stack_map_scheme${gcStackMapScheme.name}")
+        if (stackMapSectionRegistry != defaultStackMapSectionRegistry)
+            append("-stack_map_section_registry${if (stackMapSectionRegistry) "ENABLE" else "DISABLE"}")
     }
 
     private val systemCacheFlavorString = buildString {

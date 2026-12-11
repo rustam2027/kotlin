@@ -32,7 +32,8 @@ std::pair<uint8_t*, uint8_t*> findSection() noexcept {
 
 Delta readDelta(ByteReader& reader) {
     Delta delta;
-    delta.slots = reader.nextULEB128BitVector();
+    delta.indirectSlots = reader.nextULEB128BitVector();
+    delta.directSlots = reader.nextULEB128BitVector();
     return delta;
 }
 
@@ -79,17 +80,32 @@ Record readRecord(uint8_t* record) {
 } // namespace
 
 DeltaMainStackMap::DeltaMainStackMap() noexcept {
-    std::tie(begin_, end_) = findSection();
+    auto [begin, end] = findSection();
     if (compiler::gcStackMapScheme() == compiler::GCStackMapScheme::kDeltaMain) {
-        RuntimeCheck(begin_ != nullptr && begin_ < end_, "Delta-main stack map section is not found or corrupted");
+        RuntimeCheck(begin != nullptr && begin < end, "Delta-main stack map section is not found or corrupted");
+        if (compiler::stackMapSectionRegistryEnabled()) {
+            // Collect the __LLVM_STACKMAPS sections of all loaded images, so roots held in
+            // the frames of foreign images (e.g. a dynamically cached stdlib) are found too.
+            StackMapSectionRegistry::instance().ensureRegisteredWithDyld();
+        } else {
+            // Legacy single-image mode: scan only the runtime image's own section.
+            // Roots held in the frames of other images are missed in this mode.
+            explicitSections_ = std::vector<Section>{{begin, end}};
+        }
     }
 }
 
+DeltaMainStackMap::DeltaMainStackMap(std::vector<Section> sections) noexcept : explicitSections_(std::move(sections)) {}
+
 bool DeltaMainStackMap::tryGetRootsInfo(const uint64_t* fp, uintptr_t pc, RootsInfo& rootsInfo) const {
     auto address = static_cast<uintptr_t>(fp[-2]);
-    auto begin = reinterpret_cast<uintptr_t>(begin_);
-    auto end = reinterpret_cast<uintptr_t>(end_);
-    if (address < begin || address > end || end - address < kRecordHeaderSize) return false;
+    const auto& sections = explicitSections_.empty() ? StackMapSectionRegistry::instance().current() : explicitSections_;
+    auto itSection = std::find_if(sections.begin(), sections.end(), [address](const Section& section) {
+        auto begin = reinterpret_cast<uintptr_t>(section.begin);
+        auto end = reinterpret_cast<uintptr_t>(section.end);
+        return address >= begin && address <= end && end - address >= kRecordHeaderSize;
+    });
+    if (itSection == sections.end()) return false;
 
     ByteReader header(reinterpret_cast<uint8_t*>(address));
     uintptr_t functionStart = address + static_cast<uintptr_t>(header.nextInt(4));

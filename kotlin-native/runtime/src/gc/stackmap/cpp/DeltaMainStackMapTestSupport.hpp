@@ -17,9 +17,10 @@ inline std::vector<uint8_t> bytes(std::initializer_list<std::vector<uint8_t>> pa
 }
 
 // Both arrays are static: a record stores the distance to its function as a 32-bit number.
-class FakeStackMapSection {
+template <size_t Index>
+class FakeStackMapSectionImpl {
 public:
-    FakeStackMapSection() {
+    FakeStackMapSectionImpl() {
         std::memset(section_, 0, sizeof(section_));
         used_ = 0;
     }
@@ -47,5 +48,7 @@ private:
     static inline uint8_t code_[4096];
     static inline size_t used_ = 0;
 };
+
+using FakeStackMapSection = FakeStackMapSectionImpl<0>;
 
 } // namespace kotlin::stackMap::test

@@ -6,6 +6,10 @@
 #ifndef RUNTIME_GC_COMMON_MARK_AND_SWEEP_UTILS_H
 #define RUNTIME_GC_COMMON_MARK_AND_SWEEP_UTILS_H
 
+#include <unordered_set>
+#include <vector>
+#include "KAssert.h"
+
 #include "mm/ExtraObjectData.hpp"
 #include "FinalizerHooks.hpp"
 #include "mm/GlobalData.hpp"
@@ -61,14 +65,43 @@ void processArrayInMark(void* state, ArrayHeader* array) noexcept {
     });
 }
 
+// A stack object has no mark data and may change or disappear once the mutator resumes,
+// so it can not go through the mark queue. Scan it, and all stack objects reachable from it,
+// during root collection. Heap objects that they refer to are enqueued. The visited set and the
+// worklist are shared by the whole root collection: a stack object reachable from several roots
+// is scanned once, and a cycle back to a root does not scan the root twice.
 template <typename Traits>
-bool collectRoot(typename Traits::MarkQueue& markQueue, ObjHeader* object) noexcept {
+void processStackObjectInMark(
+        typename Traits::MarkQueue& markQueue, ObjHeader* root, std::unordered_set<ObjHeader*>& visited,
+        std::vector<ObjHeader*>& pending) noexcept {
+    if (!visited.insert(root).second) return;
+    pending.push_back(root);
+    while (!pending.empty()) {
+        ObjHeader* object = pending.back();
+        pending.pop_back();
+        RuntimeAssert(!object->has_meta_object(), "stack object %p may not have an extra object data", object);
+        traverseReferredObjects(object, [&](ObjHeader* field) noexcept {
+            if (field->heap()) {
+                Traits::tryEnqueue(markQueue, field);
+            } else if (field->stack() && visited.insert(field).second) {
+                pending.push_back(field);
+            }
+        });
+    }
+}
+
+template <typename Traits>
+bool collectRoot(
+        typename Traits::MarkQueue& markQueue, ObjHeader* object, std::unordered_set<ObjHeader*>& visited,
+        std::vector<ObjHeader*>& pending) noexcept {
     if (isNullOrMarker(object)) return false;
 
     if (object->heap()) {
         Traits::tryEnqueue(markQueue, object);
+    } else if (object->stack()) {
+        processStackObjectInMark<Traits>(markQueue, object, visited, pending);
     } else {
-        // Each permanent and stack object has own entry in the root set, so it's okay to only process objects in heap.
+        // Each permanent has own entry in the root set.
         Traits::processInMark(markQueue, object);
         RuntimeAssert(!object->has_meta_object(), "Non-heap object %p may not have an extra object data", object);
     }
@@ -121,9 +154,11 @@ void Mark(GCHandle::GCMarkScope& markHandle, typename Traits::MarkQueue& markQue
 template <typename Traits>
 void collectRootSetForThread(GCHandle gcHandle, typename Traits::MarkQueue& markQueue, mm::ThreadData& thread) {
     auto handle = gcHandle.collectThreadRoots(thread);
+    std::unordered_set<ObjHeader*> visited;
+    std::vector<ObjHeader*> pending;
     // TODO: Remove useless mm::ThreadRootSet abstraction.
     for (auto value : mm::ThreadRootSet(thread)) {
-        if (internal::collectRoot<Traits>(markQueue, value.object)) {
+        if (internal::collectRoot<Traits>(markQueue, value.object, visited, pending)) {
             switch (value.source) {
                 case mm::ThreadRootSet::Source::kStack:
                     handle.addStackRoot();
@@ -141,24 +176,28 @@ template <typename Traits>
 void collectRootSetFromMapForThread(GCHandle gcHandle, typename Traits::MarkQueue& markQueue, kotlin::stackMap::DeltaMainStackMap& stackMap, mm::ThreadData& thread) {
     auto handle = gcHandle.collectThreadRoots(thread);
 
+    std::unordered_set<ObjHeader*> visited;
+    std::vector<ObjHeader*> pending;
+
     auto collectRoots = [&](mm::KotlinFrameAnchor anchor, const stackMap::RootsInfo& frameRoots) {
         for (const auto& rootsInfo : frameRoots.bases()) {
+            uint8_t* address = (uint8_t*) anchor.fp + rootsInfo.Offset;
+            ObjHeader* object = nullptr;
             if (rootsInfo.Type == stackMap::RootLocation::Indirect) {
-                uint8_t* address = (uint8_t*) anchor.fp + rootsInfo.Offset;
-                ObjHeader* object = *reinterpret_cast<ObjHeader**>(address);
-
-                RuntimeLogDebug({logging::Tag::kGC}, "Trying to collect root slot pc=%p fp=%p address=%p", anchor.pc, anchor.fp, address);
-                RuntimeLogDebug({logging::Tag::kGC}, "Object address=%p", object);
-
-                if (internal::collectRoot<Traits>(markQueue, object)) {
-                    handle.addStackRoot();
-                    RuntimeLogDebug({logging::Tag::kGC}, "collected root slot pc=%p fp=%p address=%p", anchor.pc, anchor.fp, address);
-                } else {
-                    RuntimeLogDebug({logging::Tag::kGC}, "root slot is not collected pc=%p fp=%p address=%p", anchor.pc, anchor.fp, address);
-                }
-
+                object = *reinterpret_cast<ObjHeader**>(address);
+            } else if (rootsInfo.Type == stackMap::RootLocation::Direct) {
+                object = reinterpret_cast<ObjHeader*>(address);
             } else {
-                RuntimeFail("Indirect only expected");
+                RuntimeFail("Wrong rootsInfo type");
+            }
+            RuntimeLogDebug({logging::Tag::kGC}, "Trying to collect root slot pc=%p fp=%p address=%p", anchor.pc, anchor.fp, address);
+            RuntimeLogDebug({logging::Tag::kGC}, "Object address=%p", object);
+
+            if (internal::collectRoot<Traits>(markQueue, object, visited, pending)) {
+                handle.addStackRoot();
+                RuntimeLogDebug({logging::Tag::kGC}, "collected root slot pc=%p fp=%p address=%p", anchor.pc, anchor.fp, address);
+            } else {
+                RuntimeLogDebug({logging::Tag::kGC}, "root slot is not collected pc=%p fp=%p address=%p", anchor.pc, anchor.fp, address);
             }
         }
     };
@@ -197,9 +236,11 @@ void collectRootSetFromMapForThread(GCHandle gcHandle, typename Traits::MarkQueu
 template <typename Traits>
 void collectRootSetGlobals(GCHandle gcHandle, typename Traits::MarkQueue& markQueue) noexcept {
     auto handle = gcHandle.collectGlobalRoots();
+    std::unordered_set<ObjHeader*> visited;
+    std::vector<ObjHeader*> pending;
     // TODO: Remove useless mm::GlobalRootSet abstraction.
     for (auto value : mm::GlobalRootSet()) {
-        if (internal::collectRoot<Traits>(markQueue, value.object)) {
+        if (internal::collectRoot<Traits>(markQueue, value.object, visited, pending)) {
             switch (value.source) {
                 case mm::GlobalRootSet::Source::kGlobal:
                     handle.addGlobalRoot();
